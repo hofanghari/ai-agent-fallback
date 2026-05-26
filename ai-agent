@@ -1,0 +1,87 @@
+#!/bin/bash
+# Description: Wrapper script for Gemini, Antigravity (agy), and Qwen with fallback logic.
+# Author: Gemini CLI
+# Usage: ai-agent [options] -p "prompt"
+
+set -e
+
+# Đảm bảo PATH đầy đủ để tìm thấy ripgrep (rg) và các tool khác
+# Sử dụng $HOME để hỗ trợ đa người dùng
+export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+
+# Tìm đường dẫn binary linh hoạt hơn
+AGY_BIN=$(which agy 2>/dev/null || echo "$HOME/.local/bin/agy")
+GEMINI_BIN=$(which gemini 2>/dev/null || echo "$HOME/.npm-global/bin/gemini")
+QWEN_BIN=$(which qwen 2>/dev/null || echo "$HOME/.npm-global/bin/qwen")
+
+# Detect prompt from arguments
+PROMPT=""
+# Simple prompt detection logic
+ARGS_ARRAY=("$@")
+for ((i=0; i<${#ARGS_ARRAY[@]}; i++)); do
+    arg="${ARGS_ARRAY[$i]}"
+    if [[ "$arg" == "-p" ]] || [[ "$arg" == "--prompt" ]]; then
+        # Lấy tất cả các phần tử sau -p làm prompt
+        PROMPT="${ARGS_ARRAY[@]:$((i+1))}"
+        break
+    fi
+done
+
+# Original arguments for passthrough
+ARGS="$@"
+
+run_gemini() {
+    if [ ! -x "$GEMINI_BIN" ]; then return 1; fi
+    if [ -n "$PROMPT" ]; then
+        CLEAN_PROMPT=$(echo "$PROMPT" | sed "s/--dangerously-skip-permissions//g")
+        "$GEMINI_BIN" --skip-trust -y "$CLEAN_PROMPT"
+    else
+        "$GEMINI_BIN" --skip-trust -y $ARGS
+    fi
+}
+
+run_agy() {
+    if [ ! -x "$AGY_BIN" ]; then return 1; fi
+    AGY_ARGS=$(echo "$ARGS" | sed "s/--skip-trust/--dangerously-skip-permissions/g")
+    "$AGY_BIN" $AGY_ARGS
+}
+
+run_qwen() {
+    if [ ! -x "$QWEN_BIN" ]; then return 1; fi
+    if [ -n "$PROMPT" ]; then
+        CLEAN_PROMPT=$(echo "$PROMPT" | sed "s/--dangerously-skip-permissions//g" | sed "s/--skip-trust//g")
+        "$QWEN_BIN" -y "$CLEAN_PROMPT"
+    else
+        QWEN_ARGS=$(echo "$ARGS" | sed "s/--dangerously-skip-permissions//g" | sed "s/--skip-trust//g")
+        "$QWEN_BIN" -y $QWEN_ARGS
+    fi
+}
+
+echo "--- AI Fallback Execution (gemini > agy > qwen) ---" >&2
+
+# Thử Gemini
+if [ -x "$GEMINI_BIN" ]; then
+    echo "[1/3] Trying gemini..." >&2
+    if run_gemini; then
+        exit 0
+    fi
+fi
+
+# Thử Antigravity
+if [ -x "$AGY_BIN" ]; then
+    echo "[2/3] gemini failed or missing, trying agy..." >&2
+    if run_agy; then
+        exit 0
+    fi
+fi
+
+# Thử Qwen
+if [ -x "$QWEN_BIN" ]; then
+    echo "[3/3] agy failed or missing, trying qwen..." >&2
+    if run_qwen; then
+        exit 0
+    fi
+fi
+
+echo "❌ Error: All AI backends (gemini, agy, qwen) failed or not found." >&2
+exit 1
